@@ -73,6 +73,34 @@ financial_benchmark_mcp_LDADD = \
     $(JSON_LIBS) \
     -lm
 
+# ─── Request validation tests (make check) ────────────────────────────────────
+#
+# Sends valid and malformed requests to each operation's *_json_only entry
+# point and checks the status and error_message of every reply. Links the
+# service source directly; needs no server. The Axis2/C library directory is
+# put on LD_LIBRARY_PATH so the test runs before the samples are installed.
+
+check_PROGRAMS = test_finbench_validation
+TESTS = test_finbench_validation
+
+test_finbench_validation_SOURCES = \
+    src/financial_benchmark_service.c \
+    test/test_finbench_validation.c
+
+test_finbench_validation_CPPFLAGS = \
+    @AXIS2INC@ \
+    -I$(srcdir)/src \
+    $(JSON_CFLAGS)
+
+test_finbench_validation_LDADD = \
+    @AXIS2LIB@ -laxutil \
+    $(JSON_LIBS) \
+    -lm
+
+AM_TESTS_ENVIRONMENT = \
+    LD_LIBRARY_PATH=`echo '$(AXIS2LIB)' | sed 's/^-L//'`$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}; \
+    export LD_LIBRARY_PATH;
+
 # ─── Install ──────────────────────────────────────────────────────────────────
 
 # Install services.xml to the services directory

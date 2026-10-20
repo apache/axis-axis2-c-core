@@ -333,6 +333,33 @@ make
 
 ## Testing
 
+### Request Validation Tests
+
+`test/test_finbench_validation.c` sends valid and malformed requests to each
+operation's `*_json_only` entry point and checks every reply. A malformed
+field must come back as `"status": "FAILED"` with an `error_message` naming
+it -- a number sent as a string (`"n_assets": "50"`), a value out of range
+(a negative `jump_intensity` or `jump_vol`, `generateTestData` with
+`n_assets` outside 1-3000), an unknown `model`, a misplaced `use_hash_lookup`
+-- and the valid requests must still succeed. No server is needed; the test
+links the service source directly.
+
+With the samples configured with `--enable-json`:
+
+```bash
+cd samples/user_guide/financial-benchmark-service
+make check
+```
+
+Or build and run it on its own against an installed Axis2/C
+(`AXIS2C_HOME` pointing at the install):
+
+```bash
+gcc -Isrc -I$AXIS2C_HOME/include/axis2-2.0.0 $(pkg-config --cflags json-c) -o test_finbench_validation test/test_finbench_validation.c src/financial_benchmark_service.c -L$AXIS2C_HOME/lib -Wl,-rpath,$AXIS2C_HOME/lib -laxutil $(pkg-config --libs json-c) -lm && ./test_finbench_validation
+```
+
+It prints one TAP line per case and exits non-zero if any case fails.
+
 ### Generate Test Data
 
 ```bash
