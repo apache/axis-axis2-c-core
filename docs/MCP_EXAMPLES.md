@@ -55,7 +55,7 @@ Monte Carlo and scenario analysis requests are always small (~200 bytes)
 regardless of simulation count — all computation happens server-side.
 
 MCP stdio transport has no payload size limit (line-buffered I/O).
-The `FINBENCH_MAX_ASSETS=2000` code cap is reachable via MCP but not
+The `FINBENCH_MAX_ASSETS=3000` code cap is reachable via MCP but not
 via HTTP for portfolio variance due to the quadratic payload growth.
 
 ---
@@ -565,7 +565,7 @@ curl -k --http2 -s \
     "scenarioAnalysis",
     "metadata"
   ],
-  "max_assets": 2000,
+  "max_assets": 3000,
   "max_simulations": 1000000,
   "device_info": "Linux (RAM: 64301 MB, Axis2/C 2.0 HTTP/2 JSON)",
   "current_memory_kb": 15308
@@ -616,7 +616,7 @@ When Claude connects, it calls `tools/list` and receives this (abbreviated):
         "properties": {
           "n_assets": {
             "type": "integer",
-            "description": "Number of assets in the portfolio (max 2000)"
+            "description": "Number of assets in the portfolio (max 3000)"
           },
           "weights": {
             "type": "array",
