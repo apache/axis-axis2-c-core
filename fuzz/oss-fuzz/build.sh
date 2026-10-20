@@ -97,10 +97,11 @@ $CC $CFLAGS $AXIS2_INCLUDES -I/usr/include/json-c \
 
 # Compile the financial-benchmark service fuzzer (application-level: the
 # request->compute->response path of portfolioVariance, composeCovariance,
-# covarianceFromReturns and monteCarlo). The service source is compiled into
-# the fuzzer rather than linked from the sample's library so the target does
-# not depend on the samples being built. -fsigned-char matches the project's
-# configure flags (axis2_char_t is plain char; see docs/HTTP2_ANDROID.md).
+# covarianceFromReturns, monteCarlo, scenarioAnalysis and generateTestData).
+# The service source is compiled into the fuzzer rather than linked from the
+# sample's library so the target does not depend on the samples being built.
+# -fsigned-char matches the project's configure flags (axis2_char_t is plain
+# char; see docs/HTTP2_ANDROID.md).
 FINBENCH_SRC=samples/user_guide/financial-benchmark-service/src
 $CC $CFLAGS $AXIS2_INCLUDES -I/usr/include/json-c \
     -I$WORK/install/include/axis2-2.0.0 \

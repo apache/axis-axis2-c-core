@@ -38,7 +38,7 @@ The `fuzz/` directory contains 6 libFuzzer-compatible targets:
 | `fuzz_json_reader.c` | axis2_json_reader | HTTP/1.1 JSON | JSON→AXIOM conversion bugs |
 | `fuzz_http_header.c` | HTTP header parsing | HTTP transport | Header injection, overflows |
 | `fuzz_url_parser.c` | URL parsing (axutil_url) | Client URLs | SSRF, malformed URL handling |
-| `fuzz_finbench.c` | FinancialBenchmarkService sample (`portfolioVariance`, `composeCovariance`, `covarianceFromReturns`, `monteCarlo`) | JSON request → compute → JSON response | Integer overflow in `n × n` allocations, NaN/Inf reaching indexing, ragged or oversized arrays, Cholesky on non-PD input, exp() overflow in the simulation |
+| `fuzz_finbench.c` | FinancialBenchmarkService sample (`portfolioVariance`, `composeCovariance`, `covarianceFromReturns`, `monteCarlo`, `scenarioAnalysis`, `generateTestData`) | JSON request → compute → JSON response | Integer overflow in `n × n` allocations, NaN/Inf reaching indexing, ragged or oversized arrays, Cholesky on non-PD input, exp() overflow in the simulation |
 
 `fuzz_finbench` ships its own seed corpus (`fuzz/corpus/finbench/`, one valid
 or deliberately invalid request per operation so every refusal branch is

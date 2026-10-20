@@ -45,6 +45,10 @@
  *   Tests: probability sum validation, zero prices, hash key
  *   collision, empty asset list
  *
+ * - generateTestData: synthetic portfolio generator
+ *   Tests: n_assets type and range refusals, non-object requests; every
+ *   portfolio it generates must be accepted by portfolioVariance
+ *
  * The fuzzer feeds raw bytes as JSON to the service's request parsers,
  * which must handle any input without crashing. This catches the same
  * class of bugs that the pandemic stress test exercises but with far
@@ -63,6 +67,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <json-c/json.h>
 
 #include <axutil_env.h>
 #include <axutil_error_default.h>
@@ -228,6 +234,54 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 finbench_scenario_response_free(resp, env);
             }
             finbench_scenario_request_free(req, env);
+        }
+    }
+
+    /*
+     * Exercise 4: generateTestData, through its json_only entry point
+     * (parsing and generation are one call). Every input reaches the
+     * refusals; generation itself runs only for a small explicit n_assets,
+     * since its output is O(n_assets^2) -- 100 assets when absent, ~200 MB
+     * at the 3000 maximum. A portfolio it does generate must be one portfolioVariance
+     * accepts; anything else is a bug, so the target aborts.
+     */
+    {
+        json_object *probe = json_tokener_parse(json_str);
+        json_object *n = NULL;
+        int large = 0;
+
+        if (probe && json_object_is_type(probe, json_type_object)) {
+            if (!json_object_object_get_ex(probe, "n_assets", &n))
+                large = 1;
+            else if (json_object_is_type(n, json_type_int) ||
+                     json_object_is_type(n, json_type_double)) {
+                double d = json_object_get_double(n);
+                large = d > 64.0 && d <= (double)FINBENCH_MAX_ASSETS &&
+                        d == (double)(int64_t)d;
+            }
+        }
+        if (probe) json_object_put(probe);
+
+        if (!large) {
+            axis2_char_t *out =
+                finbench_generate_test_data_json_only(env, json_str);
+            json_object *reply = out ? json_tokener_parse(out) : NULL;
+
+            if (reply && !json_object_object_get_ex(reply, "status", NULL)) {
+                axis2_char_t *pv = finbench_portfolio_variance_json_only(env, out);
+                json_object *pv_reply = pv ? json_tokener_parse(pv) : NULL;
+                json_object *st = NULL;
+
+                if (!pv_reply ||
+                    !json_object_object_get_ex(pv_reply, "status", &st) ||
+                    !json_object_is_type(st, json_type_string) ||
+                    strcmp(json_object_get_string(st), FINBENCH_STATUS_SUCCESS) != 0)
+                    abort();
+                json_object_put(pv_reply);
+                AXIS2_FREE(env->allocator, pv);
+            }
+            if (reply) json_object_put(reply);
+            if (out) AXIS2_FREE(env->allocator, out);
         }
     }
 
