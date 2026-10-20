@@ -340,9 +340,11 @@ operation's `*_json_only` entry point and checks every reply. A malformed
 field must come back as `"status": "FAILED"` with an `error_message` naming
 it -- a number sent as a string (`"n_assets": "50"`), a value out of range
 (a negative `jump_intensity` or `jump_vol`, `generateTestData` with
-`n_assets` outside 1-3000), an unknown `model`, a misplaced `use_hash_lookup`
--- and the valid requests must still succeed. No server is needed; the test
-links the service source directly.
+`n_assets` outside 1-3000), an unknown `model`, jump parameters sent without
+`"model": "merton"`, a `request_id` that is not a string, a misplaced
+`use_hash_lookup` -- and the valid requests must still succeed, echoing any
+`request_id` unchanged. No server is needed; the test links the service
+source directly.
 
 With the samples configured with `--enable-json`:
 
@@ -360,29 +362,29 @@ gcc -Isrc -I$AXIS2C_HOME/include/axis2-2.0.0 $(pkg-config --cflags json-c) -o te
 
 It prints one TAP line per case and exits non-zero if any case fails.
 
-### Generate Test Data
+### Fuzzing
 
-```bash
-# Generate 500-asset portfolio
-python3 test/generate_test_data.py --assets 500 --output portfolio_500.json
-
-# Generate Monte Carlo request
-python3 test/generate_test_data.py --monte-carlo --simulations 100000 --output mc.json
-```
-
-### Run Test Suite
-
-```bash
-# Test against local service
-./test/test_benchmark.sh localhost 8443
-
-# Test against Android device
-./test/test_benchmark.sh 192.168.1.100 443
-```
+`fuzz/fuzz_finbench.c`, at the top of the repository, is a libFuzzer target
+that feeds arbitrary bytes to every operation, `generateTestData` included,
+and runs the requests that parse through the calculation and serialiser
+(the largest are skipped to keep it fast). It has a seed corpus (`fuzz/corpus/finbench/`) and a dictionary of the request
+keys (`fuzz/finbench.dict`). `docs/OSS-FUZZ.md` describes how to build and
+run it.
 
 ### Manual Testing with curl
 
+The service generates its own test portfolios: `generateTestData` returns a
+ready-to-use `portfolioVariance` request for `n_assets` equally weighted
+assets (1-3000, default 100).
+
 ```bash
+# 500-asset test portfolio
+curl --http2 -k \
+    -H "Content-Type: application/json" \
+    -d '{"n_assets":500}' \
+    -o portfolio_500.json \
+    https://192.168.1.100:443/services/FinancialBenchmarkService/generateTestData
+
 # Portfolio variance
 curl --http2 -k \
     -H "Content-Type: application/json" \
