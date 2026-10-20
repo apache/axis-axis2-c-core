@@ -1523,11 +1523,27 @@ finbench_get_device_info(
 
 /**
  * @brief Generate test portfolio data (for benchmarking)
+ *
+ * Returns a portfolioVariance request for n_assets equally weighted assets,
+ * or {"status":"FAILED","error_message":...} when n_assets is outside
+ * [1, FINBENCH_MAX_ASSETS].
  */
 AXIS2_EXTERN axis2_char_t* AXIS2_CALL
 finbench_generate_test_portfolio_json(
     const axutil_env_t *env,
     int n_assets);
+
+/**
+ * @brief generateTestData from a JSON request: {"n_assets": 1-3000}.
+ *
+ * n_assets defaults to 100 when absent (or when json_string is NULL or
+ * empty); a non-integer or out-of-range value is refused with a FAILED
+ * response naming it. Caller frees the result with AXIS2_FREE.
+ */
+AXIS2_EXTERN axis2_char_t* AXIS2_CALL
+finbench_generate_test_data_json_only(
+    const axutil_env_t *env,
+    const axis2_char_t *json_string);
 
 #ifdef __cplusplus
 }

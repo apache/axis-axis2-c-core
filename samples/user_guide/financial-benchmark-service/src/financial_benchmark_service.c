@@ -215,20 +215,121 @@ finbench_input_error(char *buf, const char *fmt, ...)
     va_end(ap);
 }
 
-/* check_positive_definite: absent means true; otherwise it must be a JSON
- * boolean. json_object_get_boolean would read the string "false" as true. */
+/* Typed field readers. json_object_get_int, _get_double and _get_boolean
+ * convert whatever they are handed: the string "50" reads as 50, "false" as
+ * true, null as 0. Every request field goes through one of these instead, so
+ * a value of the wrong JSON type is refused by name rather than converted. */
+
 static axis2_bool_t
-finbench_read_check_pd(json_object *json_obj, char *err)
+finbench_is_number(json_object *v)
+{
+    return json_object_is_type(v, json_type_int) ||
+           json_object_is_type(v, json_type_double);
+}
+
+/* Optional number field. Absent: returns 0 and leaves *out alone. A finite
+ * JSON number: stored, returns 1. Anything else (a string, a boolean, null,
+ * NaN or Infinity): refused in err, returns -1. */
+static int
+finbench_get_number(json_object *obj, const char *key, double *out, char *err)
+{
+    json_object *v = NULL;
+    double d;
+
+    if (!json_object_object_get_ex(obj, key, &v))
+        return 0;
+    if (!finbench_is_number(v) || !isfinite(d = json_object_get_double(v))) {
+        finbench_input_error(err, "%s must be a finite number.", key);
+        return -1;
+    }
+    *out = d;
+    return 1;
+}
+
+/* Optional integer field in [lo, hi]. Absent: returns 0 and leaves *out
+ * alone. A JSON number with no fractional part, inside the range: stored,
+ * returns 1 (50.0 is accepted, as JSON Schema's "integer" accepts it). A
+ * string, a fraction or a value outside the range: refused, returns -1. */
+static int
+finbench_get_int(json_object *obj, const char *key, int64_t lo, int64_t hi,
+                 int64_t *out, char *err)
+{
+    json_object *v = NULL;
+    double d;
+
+    if (!json_object_object_get_ex(obj, key, &v))
+        return 0;
+    if (json_object_is_type(v, json_type_int)) {
+        int64_t x = json_object_get_int64(v);
+        if (x >= lo && x <= hi) {
+            *out = x;
+            return 1;
+        }
+    } else if (!json_object_is_type(v, json_type_double) ||
+               !isfinite(d = json_object_get_double(v)) || d != floor(d)) {
+        finbench_input_error(err, "%s must be an integer.", key);
+        return -1;
+    } else if (d >= (double)lo && d <= (double)hi) {
+        *out = (int64_t)d;
+        return 1;
+    }
+    finbench_input_error(err, "%s must be an integer in [%lld, %lld].",
+        key, (long long)lo, (long long)hi);
+    return -1;
+}
+
+/* Optional boolean field. Absent: def. Anything but true or false is
+ * refused and reads as def. */
+static axis2_bool_t
+finbench_get_bool(json_object *obj, const char *key, axis2_bool_t def, char *err)
 {
     json_object *v = NULL;
 
-    if (!json_object_object_get_ex(json_obj, "check_positive_definite", &v))
-        return AXIS2_TRUE;
+    if (!json_object_object_get_ex(obj, key, &v))
+        return def;
     if (!json_object_is_type(v, json_type_boolean)) {
-        finbench_input_error(err, "check_positive_definite must be true or false.");
-        return AXIS2_TRUE;
+        finbench_input_error(err, "%s must be true or false.", key);
+        return def;
     }
     return json_object_get_boolean(v) ? AXIS2_TRUE : AXIS2_FALSE;
+}
+
+/* A value that must be a number: an array element, or a field nested in
+ * an array entry. The printf-style name ("weights[%d]") is what a refusal
+ * calls it. A non-number (null included) is refused and reads as 0; the
+ * calculation returns the refusal before using it. */
+static double
+finbench_number_at(json_object *v, char *err, const char *name_fmt, ...)
+{
+    char name[96];
+    va_list ap;
+
+    if (finbench_is_number(v))
+        return json_object_get_double(v);
+    va_start(ap, name_fmt);
+    vsnprintf(name, sizeof(name), name_fmt, ap);
+    va_end(ap);
+    finbench_input_error(err, "%s must be a number.", name);
+    return 0.0;
+}
+
+/* n_assets of an operation that can infer it from an array. Given and
+ * valid, it is returned. Absent, or given but refused (the refusal is in
+ * err), the array length is returned so the request can still be built
+ * and the refusal reported; 0 when there is no such array either. */
+static int
+finbench_read_n_assets(json_object *obj, const char *array_key, int max,
+                       char *err)
+{
+    json_object *arr = NULL;
+    int64_t n = 0;
+
+    if (finbench_get_int(obj, "n_assets", 1, max, &n, err) == 1)
+        return (int)n;
+    if (json_object_object_get_ex(obj, array_key, &arr) &&
+        json_object_is_type(arr, json_type_array))
+        return (int)json_object_array_length(arr);
+    return 0;
 }
 
 /* asset_ids: absent, or an array of exactly n strings. A wrong length or a
@@ -311,15 +412,8 @@ finbench_portfolio_variance_request_create_from_json(
     memset(request, 0, sizeof(finbench_portfolio_variance_request_t));
 
     /* Extract n_assets - or infer from weights array length */
-    if (json_object_object_get_ex(json_obj, "n_assets", &value_obj)) {
-        request->n_assets = json_object_get_int(value_obj);
-    } else if (json_object_object_get_ex(json_obj, "weights", &array_obj) &&
-               json_object_is_type(array_obj, json_type_array)) {
-        /* Infer n_assets from weights array length */
-        request->n_assets = json_object_array_length(array_obj);
-        AXIS2_LOG_INFO(env->log,
-            "FinBench: Inferred n_assets=%d from weights array", request->n_assets);
-    }
+    request->n_assets = finbench_read_n_assets(json_obj, "weights",
+        FINBENCH_MAX_ASSETS, request->input_error);
 
     /* Validate n_assets */
     if (request->n_assets <= 0 || request->n_assets > FINBENCH_MAX_ASSETS) {
@@ -347,7 +441,8 @@ finbench_portfolio_variance_request_create_from_json(
         request->weights_provided = len;
         for (i = 0; i < request->n_assets && i < len; i++) {
             json_object *elem = json_object_array_get_idx(array_obj, i);
-            request->weights[i] = json_object_get_double(elem);
+            request->weights[i] = finbench_number_at(elem,
+                request->input_error, "weights[%d]", i);
         }
     }
 
@@ -390,7 +485,8 @@ finbench_portfolio_variance_request_create_from_json(
                     for (j = 0; j < request->n_assets && j < row_len; j++) {
                         json_object *cell = json_object_array_get_idx(row, j);
                         request->covariance_matrix[i * request->n_assets + j] =
-                            json_object_get_double(cell);
+                            finbench_number_at(cell,
+                                request->input_error, "covariance_matrix[%d][%d]", i, j);
                     }
                 } else {
                     shape_ok = 0;   /* missing or non-array row */
@@ -406,7 +502,8 @@ finbench_portfolio_variance_request_create_from_json(
             request->matrix_elements_provided = outer_len;
             for (i = 0; i < (int)matrix_size && i < outer_len; i++) {
                 json_object *elem = json_object_array_get_idx(array_obj, i);
-                request->covariance_matrix[i] = json_object_get_double(elem);
+                request->covariance_matrix[i] = finbench_number_at(elem,
+                    request->input_error, "covariance_matrix[%d]", i);
             }
         }
     }
@@ -420,12 +517,8 @@ finbench_portfolio_variance_request_create_from_json(
     }
 
     /* normalize_weights — default false; set true to rescale weights to sum 1.0 */
-    if (json_object_object_get_ex(json_obj, "normalize_weights", &value_obj)) {
-        request->normalize_weights = json_object_get_boolean(value_obj)
-            ? AXIS2_TRUE : AXIS2_FALSE;
-    } else {
-        request->normalize_weights = AXIS2_FALSE;
-    }
+    request->normalize_weights = finbench_get_bool(json_obj, "normalize_weights",
+        AXIS2_FALSE, request->input_error);
 
     /* n_periods_per_year — default 1: the matrix is taken as already
      * annualized, which is what composeCovariance, covarianceFromReturns and
@@ -1041,15 +1134,8 @@ finbench_compose_covariance_request_create_from_json(
     request->check_positive_definite = AXIS2_TRUE;
 
     /* n_assets — explicit, or inferred from the volatilities array */
-    if (json_object_object_get_ex(json_obj, "n_assets", &value_obj)) {
-        request->n_assets = json_object_get_int(value_obj);
-    } else if (json_object_object_get_ex(json_obj, "volatilities", &array_obj) &&
-               json_object_is_type(array_obj, json_type_array)) {
-        request->n_assets = json_object_array_length(array_obj);
-        AXIS2_LOG_INFO(env->log,
-            "FinBench composeCovariance: Inferred n_assets=%d from volatilities",
-            request->n_assets);
-    }
+    request->n_assets = finbench_read_n_assets(json_obj, "volatilities",
+        FINBENCH_MAX_COV_ASSETS, request->input_error);
 
     if (request->n_assets <= 0 || request->n_assets > FINBENCH_MAX_COV_ASSETS) {
         AXIS2_LOG_ERROR(env->log, AXIS2_LOG_SI,
@@ -1076,15 +1162,14 @@ finbench_compose_covariance_request_create_from_json(
         request->volatilities_provided = len;
         for (i = 0; i < request->n_assets && i < len; i++) {
             json_object *elem = json_object_array_get_idx(array_obj, i);
-            request->volatilities[i] = json_object_get_double(elem);
+            request->volatilities[i] = finbench_number_at(elem,
+                request->input_error, "volatilities[%d]", i);
         }
     }
 
-    /* correlation (uniform ρ) */
-    if (json_object_object_get_ex(json_obj, "correlation", &value_obj) &&
-        (json_object_is_type(value_obj, json_type_double) ||
-         json_object_is_type(value_obj, json_type_int))) {
-        request->correlation = json_object_get_double(value_obj);
+    /* correlation (uniform ρ); a non-number is refused, not ignored */
+    if (finbench_get_number(json_obj, "correlation", &request->correlation,
+                            request->input_error) == 1) {
         request->has_correlation = AXIS2_TRUE;
     }
 
@@ -1117,7 +1202,8 @@ finbench_compose_covariance_request_create_from_json(
                     for (j = 0; j < request->n_assets && j < row_len; j++) {
                         json_object *cell = json_object_array_get_idx(row, j);
                         request->correlation_matrix[i * request->n_assets + j] =
-                            json_object_get_double(cell);
+                            finbench_number_at(cell,
+                                request->input_error, "correlation_matrix[%d][%d]", i, j);
                     }
                 } else {
                     shape_ok = 0;
@@ -1128,14 +1214,15 @@ finbench_compose_covariance_request_create_from_json(
             request->matrix_elements_provided = outer_len;
             for (i = 0; i < (int)matrix_size && i < outer_len; i++) {
                 json_object *elem = json_object_array_get_idx(array_obj, i);
-                request->correlation_matrix[i] = json_object_get_double(elem);
+                request->correlation_matrix[i] = finbench_number_at(elem,
+                    request->input_error, "correlation_matrix[%d]", i);
             }
         }
     }
 
     /* check_positive_definite — default true */
-    request->check_positive_definite =
-        finbench_read_check_pd(json_obj, request->input_error);
+    request->check_positive_definite = finbench_get_bool(json_obj,
+        "check_positive_definite", AXIS2_TRUE, request->input_error);
 
     /* asset_ids (optional; exactly n_assets strings when present) */
     request->asset_ids = finbench_read_asset_ids(env, json_obj,
@@ -1705,16 +1792,36 @@ finbench_covariance_from_returns_request_create_from_json(
     request->rows_provided = outer_len;
 
     if (first_elem && json_object_is_type(first_elem, json_type_array)) {
+        int64_t given = 0;
         request->n_assets = outer_len;
         request->n_obs = json_object_array_length(first_elem);
         request->obs_provided = request->n_obs;
-    } else {
-        request->flat_shape = AXIS2_TRUE;
-        if (json_object_object_get_ex(json_obj, "n_assets", &value_obj)) {
-            request->n_assets = json_object_get_int(value_obj);
+        /* Nested: both dimensions come from the array. Either one, when
+         * also given, must agree with it rather than be ignored. */
+        if (finbench_get_int(json_obj, "n_assets", 1, FINBENCH_MAX_RET_ASSETS,
+                             &given, request->input_error) == 1 &&
+            given != request->n_assets) {
+            finbench_input_error(request->input_error,
+                "n_assets is %lld but returns has %d rows; omit n_assets for "
+                "a nested returns array.", (long long)given, request->n_assets);
         }
-        if (json_object_object_get_ex(json_obj, "n_obs", &value_obj)) {
-            request->n_obs = json_object_get_int(value_obj);
+        if (finbench_get_int(json_obj, "n_obs", 2, FINBENCH_MAX_OBS,
+                             &given, request->input_error) == 1 &&
+            given != request->n_obs) {
+            finbench_input_error(request->input_error,
+                "n_obs is %lld but the first returns row has %d entries; omit "
+                "n_obs for a nested returns array.", (long long)given, request->n_obs);
+        }
+    } else {
+        int64_t v = 0;
+        request->flat_shape = AXIS2_TRUE;
+        if (finbench_get_int(json_obj, "n_assets", 1, FINBENCH_MAX_RET_ASSETS,
+                             &v, request->input_error) == 1) {
+            request->n_assets = (int)v;
+        }
+        if (finbench_get_int(json_obj, "n_obs", 2, FINBENCH_MAX_OBS,
+                             &v, request->input_error) == 1) {
+            request->n_obs = (int)v;
         }
         request->obs_provided = outer_len;
     }
@@ -1726,8 +1833,12 @@ finbench_covariance_from_returns_request_create_from_json(
             "n_obs=%d (max %d)",
             request->n_assets, FINBENCH_MAX_RET_ASSETS,
             request->n_obs, FINBENCH_MAX_OBS);
-        AXIS2_FREE(env->allocator, request);
         json_object_put(json_obj);
+        /* A refused n_assets or n_obs is returned by name; the request
+         * carries no returns matrix and the calculation stops at the refusal. */
+        if (request->input_error[0])
+            return request;
+        AXIS2_FREE(env->allocator, request);
         return NULL;
     }
 
@@ -1774,8 +1885,8 @@ finbench_covariance_from_returns_request_create_from_json(
                                         0, &request->n_periods_per_year))
         request->n_periods_per_year_invalid = AXIS2_TRUE;
 
-    request->check_positive_definite =
-        finbench_read_check_pd(json_obj, request->input_error);
+    request->check_positive_definite = finbench_get_bool(json_obj,
+        "check_positive_definite", AXIS2_TRUE, request->input_error);
 
     /* asset_ids (optional; exactly n_assets strings when present) */
     request->asset_ids = finbench_read_asset_ids(env, json_obj,
@@ -1881,11 +1992,13 @@ finbench_covariance_from_returns(
     response = finbench_covariance_from_returns_response_create(env);
     if (!response) return NULL;
 
+    /* A refused field first: a refused n_assets or n_obs leaves the
+     * request without a returns matrix. */
+    if (request && request->input_error[0]) {
+        return cfr_fail(env, response, "%s", request->input_error);
+    }
     if (!request || !request->returns) {
         return cfr_fail(env, response, "Invalid request parameters");
-    }
-    if (request->input_error[0]) {
-        return cfr_fail(env, response, "%s", request->input_error);
     }
 
     n = request->n_assets;
@@ -2278,39 +2391,34 @@ finbench_monte_carlo_request_create_from_json(
     }
     memset(request, 0, sizeof(finbench_monte_carlo_request_t));
 
-    /* Extract parameters with defaults */
-    if (json_object_object_get_ex(json_obj, "n_simulations", &value_obj)) {
-        request->n_simulations = json_object_get_int(value_obj);
-    } else {
-        request->n_simulations = 10000; /* Default */
-    }
+    /* Scalar parameters, each defaulted when absent and refused when
+     * present with the wrong type. The counts are range-checked here;
+     * finbench_run_monte_carlo checks the values (and does the same for a
+     * direct C caller). */
+    {
+        int64_t v = 0;
 
-    if (json_object_object_get_ex(json_obj, "n_periods", &value_obj)) {
-        request->n_periods = json_object_get_int(value_obj);
-    } else {
-        request->n_periods = 252; /* Trading days in a year */
-    }
+        request->n_simulations = 10000;         /* Default */
+        request->n_periods = 252;               /* Trading days in a year */
+        request->initial_value = 1000000.0;     /* $1M default */
+        request->expected_return = 0.08;        /* 8% annual */
+        request->volatility = 0.20;             /* 20% annual */
 
-    if (json_object_object_get_ex(json_obj, "initial_value", &value_obj)) {
-        request->initial_value = json_object_get_double(value_obj);
-    } else {
-        request->initial_value = 1000000.0; /* $1M default */
-    }
-
-    if (json_object_object_get_ex(json_obj, "expected_return", &value_obj)) {
-        request->expected_return = json_object_get_double(value_obj);
-    } else {
-        request->expected_return = 0.08; /* 8% annual */
-    }
-
-    if (json_object_object_get_ex(json_obj, "volatility", &value_obj)) {
-        request->volatility = json_object_get_double(value_obj);
-    } else {
-        request->volatility = 0.20; /* 20% annual */
-    }
-
-    if (json_object_object_get_ex(json_obj, "random_seed", &value_obj)) {
-        request->random_seed = (uint32_t)json_object_get_int(value_obj);
+        if (finbench_get_int(json_obj, "n_simulations", 1, FINBENCH_MAX_SIMULATIONS,
+                             &v, request->input_error) == 1)
+            request->n_simulations = (int)v;
+        if (finbench_get_int(json_obj, "n_periods", 1, FINBENCH_MAX_PERIODS,
+                             &v, request->input_error) == 1)
+            request->n_periods = (int)v;
+        finbench_get_number(json_obj, "initial_value", &request->initial_value,
+                            request->input_error);
+        finbench_get_number(json_obj, "expected_return", &request->expected_return,
+                            request->input_error);
+        finbench_get_number(json_obj, "volatility", &request->volatility,
+                            request->input_error);
+        if (finbench_get_int(json_obj, "random_seed", 0, UINT32_MAX,
+                             &v, request->input_error) == 1)
+            request->random_seed = (uint32_t)v;
     }
 
     /* n_periods_per_year — controls GBM time step dt = 1/n_periods_per_year */
@@ -2380,22 +2488,17 @@ finbench_monte_carlo_request_create_from_json(
         }
     }
 
-    /* Jump-diffusion parameters (Merton only; harmless defaults for GBM) */
-    if (json_object_object_get_ex(json_obj, "jump_intensity", &value_obj)) {
-        request->jump_intensity = json_object_get_double(value_obj);
-    } else {
-        request->jump_intensity = 1.0; /* 1 jump per year */
-    }
-    if (json_object_object_get_ex(json_obj, "jump_mean", &value_obj)) {
-        request->jump_mean = json_object_get_double(value_obj);
-    } else {
-        request->jump_mean = -0.03; /* average 3% down */
-    }
-    if (json_object_object_get_ex(json_obj, "jump_vol", &value_obj)) {
-        request->jump_vol = json_object_get_double(value_obj);
-    } else {
-        request->jump_vol = 0.05;
-    }
+    /* Jump-diffusion parameters (Merton only; harmless defaults for GBM).
+     * Their ranges are checked by finbench_run_monte_carlo. */
+    request->jump_intensity = 1.0;  /* 1 jump per year */
+    request->jump_mean = -0.03;     /* average 3% down */
+    request->jump_vol = 0.05;
+    finbench_get_number(json_obj, "jump_intensity", &request->jump_intensity,
+                        request->input_error);
+    finbench_get_number(json_obj, "jump_mean", &request->jump_mean,
+                        request->input_error);
+    finbench_get_number(json_obj, "jump_vol", &request->jump_vol,
+                        request->input_error);
 
     if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
         const char *rid = json_object_get_string(value_obj);
@@ -2410,12 +2513,8 @@ finbench_monte_carlo_request_create_from_json(
             json_object *array_obj = NULL;
             int i, j;
 
-            if (json_object_object_get_ex(json_obj, "n_assets", &value_obj)) {
-                request->n_assets = json_object_get_int(value_obj);
-            } else if (json_object_object_get_ex(json_obj, "weights", &array_obj) &&
-                       json_object_is_type(array_obj, json_type_array)) {
-                request->n_assets = json_object_array_length(array_obj);
-            }
+            request->n_assets = finbench_read_n_assets(json_obj, "weights",
+                FINBENCH_MAX_MC_ASSETS, request->input_error);
             /* A covariance matrix with no usable n_assets still marks the request
              * as correlated (n_assets stays 0 or out of range) so that the
              * simulator reports it instead of silently running the scalar path. */
@@ -2442,8 +2541,9 @@ finbench_monte_carlo_request_create_from_json(
                     int len = json_object_array_length(array_obj);
                     request->weights_provided = len;
                     for (i = 0; i < n && i < len; i++) {
-                        request->weights[i] = json_object_get_double(
-                            json_object_array_get_idx(array_obj, i));
+                        request->weights[i] = finbench_number_at(
+                            json_object_array_get_idx(array_obj, i),
+                            request->input_error, "weights[%d]", i);
                     }
                 }
 
@@ -2461,7 +2561,8 @@ finbench_monte_carlo_request_create_from_json(
                                 total_elements += row_len;
                                 for (j = 0; j < n && j < row_len; j++) {
                                     request->covariance_matrix[i * n + j] =
-                                        json_object_get_double(json_object_array_get_idx(row, j));
+                                        finbench_number_at(json_object_array_get_idx(row, j),
+                                            request->input_error, "covariance_matrix[%d][%d]", i, j);
                                 }
                             } else {
                                 shape_ok = 0;
@@ -2472,7 +2573,8 @@ finbench_monte_carlo_request_create_from_json(
                         request->matrix_elements_provided = outer_len;
                         for (i = 0; i < (int)matrix_size && i < outer_len; i++) {
                             request->covariance_matrix[i] =
-                                json_object_get_double(json_object_array_get_idx(cov_obj, i));
+                                finbench_number_at(json_object_array_get_idx(cov_obj, i),
+                                    request->input_error, "covariance_matrix[%d]", i);
                         }
                     }
                 }
@@ -2482,16 +2584,15 @@ finbench_monte_carlo_request_create_from_json(
                     int len = json_object_array_length(array_obj);
                     request->expected_returns_provided = len;
                     for (i = 0; i < n && i < len; i++) {
-                        request->expected_returns[i] = json_object_get_double(
-                            json_object_array_get_idx(array_obj, i));
+                        request->expected_returns[i] = finbench_number_at(
+                            json_object_array_get_idx(array_obj, i),
+                            request->input_error, "expected_returns[%d]", i);
                     }
                 }
             }
 
-            if (json_object_object_get_ex(json_obj, "normalize_weights", &value_obj)) {
-                request->normalize_weights = json_object_get_boolean(value_obj)
-                    ? AXIS2_TRUE : AXIS2_FALSE;
-            }
+            request->normalize_weights = finbench_get_bool(json_obj,
+                "normalize_weights", AXIS2_FALSE, request->input_error);
         } else if (json_object_object_get_ex(json_obj, "covariance_matrix", &cov_obj)) {
             /* Present but not an array: the caller meant a correlated run and
              * got the shape wrong. Refuse in the simulator rather than quietly
@@ -2893,9 +2994,9 @@ finbench_run_monte_carlo_correlated(
         dt = 1.0 / (double)npy;
         sqrt_dt = sqrt(dt);
         if (is_merton) {
-            double jv = (request->jump_vol >= 0.0) ? request->jump_vol : 0.05;
+            double jv = request->jump_vol;
             double jm = request->jump_mean;
-            double ji = (request->jump_intensity >= 0.0) ? request->jump_intensity : 1.0;
+            double ji = request->jump_intensity;
             double kk = exp(jm + 0.5 * jv * jv) - 1.0;
             jump_compensation = ji * kk;
             jump_lambda_dt_local = ji / (double)npy;
@@ -3102,6 +3203,31 @@ finbench_run_monte_carlo(
         return response;
     }
 
+    /* Merton parameters are refused out of range, never replaced: a jump
+     * rate and a jump-size spread below zero mean nothing, and the drift
+     * compensator k = exp(jump_mean + jump_vol^2/2) - 1 must be finite.
+     * Checked for either model so that a bad value is never carried quietly;
+     * the upper limit on jump_intensity (lambda*dt <= 0.1) is checked by the
+     * simulators, which know the time step. */
+    {
+        const char *jump_err = NULL;
+        if (!(request->jump_intensity >= 0.0) || !isfinite(request->jump_intensity))
+            jump_err = "jump_intensity must be a finite number >= 0 (jumps per year).";
+        else if (!(request->jump_vol >= 0.0) || !isfinite(request->jump_vol))
+            jump_err = "jump_vol must be a finite number >= 0 (std dev of the log-jump).";
+        else if (!isfinite(request->jump_mean))
+            jump_err = "jump_mean must be a finite number (mean log-jump).";
+        else if (!isfinite(exp(request->jump_mean +
+                               0.5 * request->jump_vol * request->jump_vol)))
+            jump_err = "jump_mean + jump_vol^2/2 is too large: the mean jump "
+                       "factor exp(jump_mean + jump_vol^2/2) overflows.";
+        if (jump_err) {
+            response->status = axutil_strdup(env, FINBENCH_STATUS_FAILED);
+            response->error_message = axutil_strdup(env, jump_err);
+            return response;
+        }
+    }
+
     if (request->covariance_matrix_malformed) {
         response->status = axutil_strdup(env, FINBENCH_STATUS_FAILED);
         response->error_message = axutil_strdup(env,
@@ -3155,9 +3281,9 @@ finbench_run_monte_carlo(
     {
         double jump_compensation = 0.0;
         if (request->model == FINBENCH_MODEL_MERTON) {
-            double jv = (request->jump_vol >= 0.0) ? request->jump_vol : 0.05;
+            double jv = request->jump_vol;
             double jm = request->jump_mean;
-            double ji = (request->jump_intensity >= 0.0) ? request->jump_intensity : 1.0;
+            double ji = request->jump_intensity;
             double k = exp(jm + 0.5 * jv * jv) - 1.0;
             jump_compensation = ji * k;
         }
@@ -3176,10 +3302,9 @@ finbench_run_monte_carlo(
 
         if (is_merton) {
             int npy = (request->n_periods_per_year > 0) ? request->n_periods_per_year : 252;
-            jump_lambda_dt_local = ((request->jump_intensity >= 0.0) ?
-                                     request->jump_intensity : 1.0) / (double)npy;
+            jump_lambda_dt_local = request->jump_intensity / (double)npy;
             jump_mean_local = request->jump_mean;
-            jump_vol_local = (request->jump_vol >= 0.0) ? request->jump_vol : 0.05;
+            jump_vol_local = request->jump_vol;
 
             /* The Bernoulli approximation for a Poisson process is only valid
              * when λ*dt << 1. For λ*dt > 0.1 the probability of ≥2 jumps per
@@ -3422,9 +3547,9 @@ finbench_monte_carlo_json_only(
             "model (string, 'gbm' or 'merton', default 'gbm'), "
             "correlated book: covariance_matrix (float[n*n] or float[n][n]) + weights (float[n] >= 0), "
             "optional expected_returns (float[n]), normalize_weights (bool); "
-            "jump_intensity (float, default 1.0, jumps/year), "
+            "jump_intensity (float >= 0, default 1.0, jumps/year), "
             "jump_mean (float, default -0.03), "
-            "jump_vol (float, default 0.05).\"}");
+            "jump_vol (float >= 0, default 0.05).\"}");
     }
 
     response = finbench_run_monte_carlo(env, request);
@@ -3539,12 +3664,15 @@ finbench_scenario_request_create_from_json(
     request->n_assets = n_assets;
 
     /* n_assets is optional; when given it must match the assets array. */
-    if (json_object_object_get_ex(json_obj, "n_assets", &value_obj) &&
-        (!json_object_is_type(value_obj, json_type_int) ||
-         json_object_get_int64(value_obj) != n_assets)) {
-        finbench_input_error(request->input_error,
-            "n_assets must equal the number of entries in assets (%d); "
-            "omit it to use that count.", n_assets);
+    {
+        int64_t given = 0;
+        if (finbench_get_int(json_obj, "n_assets", 1, FINBENCH_MAX_ASSETS,
+                             &given, request->input_error) == 1 &&
+            given != n_assets) {
+            finbench_input_error(request->input_error,
+                "n_assets must equal the number of entries in assets (%d); "
+                "omit it to use that count.", n_assets);
+        }
     }
 
     request->assets = AXIS2_MALLOC(env->allocator,
@@ -3564,16 +3692,22 @@ finbench_scenario_request_create_from_json(
 
         if (!asset_obj) continue;
 
-        if (json_object_object_get_ex(asset_obj, "asset_id", &field_obj))
-            a->asset_id = (int64_t)json_object_get_int64(field_obj);
-        else
-            a->asset_id = (int64_t)(i + 1); /* auto-assign if missing */
+        a->asset_id = (int64_t)(i + 1); /* auto-assign if missing */
+        if (json_object_object_get_ex(asset_obj, "asset_id", &field_obj)) {
+            if (json_object_is_type(field_obj, json_type_int))
+                a->asset_id = (int64_t)json_object_get_int64(field_obj);
+            else
+                finbench_input_error(request->input_error,
+                    "assets[%d].asset_id must be an integer.", i);
+        }
 
         if (json_object_object_get_ex(asset_obj, "current_price", &field_obj))
-            a->current_price = json_object_get_double(field_obj);
+            a->current_price = finbench_number_at(field_obj,
+                request->input_error, "assets[%d].current_price", i);
 
         if (json_object_object_get_ex(asset_obj, "position_size", &field_obj))
-            a->position_size = json_object_get_double(field_obj);
+            a->position_size = finbench_number_at(field_obj,
+                request->input_error, "assets[%d].position_size", i);
 
         /* scenarios array: [{price, probability}, ...] */
         json_object *sc_arr = NULL;
@@ -3594,9 +3728,12 @@ finbench_scenario_request_create_from_json(
                 json_object *sc_field = NULL;
                 if (!sc) continue;
                 if (json_object_object_get_ex(sc, "price", &sc_field))
-                    a->scenario_prices[j] = json_object_get_double(sc_field);
+                    a->scenario_prices[j] = finbench_number_at(sc_field,
+                        request->input_error, "assets[%d].scenarios[%d].price", i, j);
                 if (json_object_object_get_ex(sc, "probability", &sc_field))
-                    a->probabilities[j] = json_object_get_double(sc_field);
+                    a->probabilities[j] = finbench_number_at(sc_field,
+                        request->input_error,
+                        "assets[%d].scenarios[%d].probability", i, j);
             }
         }
     }
@@ -4188,6 +4325,21 @@ finbench_get_metadata_json(const axutil_env_t *env)
  * ============================================================================
  */
 
+/* generateTestData's reply when it refuses its input. */
+static axis2_char_t *
+finbench_test_data_refusal(const axutil_env_t *env, const char *msg)
+{
+    json_object *o = json_object_new_object();
+    axis2_char_t *s;
+
+    json_object_object_add(o, "status",
+        json_object_new_string(FINBENCH_STATUS_FAILED));
+    json_object_object_add(o, "error_message", json_object_new_string(msg));
+    s = axutil_strdup(env, json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+    json_object_put(o);
+    return s;
+}
+
 AXIS2_EXTERN axis2_char_t* AXIS2_CALL
 finbench_generate_test_portfolio_json(
     const axutil_env_t *env,
@@ -4200,8 +4352,13 @@ finbench_generate_test_portfolio_json(
     axis2_char_t *result;
     int i, j;
 
+    /* Refused out of range: a 100-asset portfolio in reply to a request
+     * for 5000 would look like an answer to the question asked. */
     if (n_assets <= 0 || n_assets > FINBENCH_MAX_ASSETS) {
-        n_assets = 100; /* Default */
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+            "n_assets must be an integer in [1, %d].", FINBENCH_MAX_ASSETS);
+        return finbench_test_data_refusal(env, msg);
     }
 
     json_req = json_object_new_object();
@@ -4242,6 +4399,33 @@ finbench_generate_test_portfolio_json(
     json_object_put(json_req);
 
     return result;
+}
+
+AXIS2_EXTERN axis2_char_t* AXIS2_CALL
+finbench_generate_test_data_json_only(
+    const axutil_env_t *env,
+    const axis2_char_t *json_string)
+{
+    json_object *json_obj;
+    int64_t n_assets = 100;     /* Default */
+    char err[FINBENCH_INPUT_ERROR_LEN] = "";
+
+    if (!env) return NULL;
+    if (!json_string || !json_string[0])
+        return finbench_generate_test_portfolio_json(env, (int)n_assets);
+
+    json_obj = json_tokener_parse(json_string);
+    if (!json_obj || !json_object_is_type(json_obj, json_type_object)) {
+        if (json_obj) json_object_put(json_obj);
+        return finbench_test_data_refusal(env,
+            "generateTestData takes a JSON object: optional n_assets, "
+            "an integer in [1, 3000], default 100.");
+    }
+    finbench_get_int(json_obj, "n_assets", 1, FINBENCH_MAX_ASSETS, &n_assets, err);
+    json_object_put(json_obj);
+    if (err[0])
+        return finbench_test_data_refusal(env, err);
+    return finbench_generate_test_portfolio_json(env, (int)n_assets);
 }
 
 /* ============================================================================
@@ -4357,13 +4541,7 @@ finbench_dispatch_json_obj(
         else if (strcmp(action, "generateTestData") == 0 ||
                  strcmp(action, "generate_test_data") == 0)
         {
-            json_object *n_obj;
-            int n_assets = 100;
-            if (json_object_object_get_ex(json_request, "n_assets", &n_obj))
-            {
-                n_assets = json_object_get_int(n_obj);
-            }
-            result_str = finbench_generate_test_portfolio_json(env, n_assets);
+            result_str = finbench_generate_test_data_json_only(env, json_str);
         }
         else
         {
@@ -4449,11 +4627,7 @@ finbench_dispatch_json_obj(
         {
             AXIS2_LOG_INFO(env->log,
                 "FinancialBenchmarkService: Detected generateTestData request");
-            /* Re-extract n_assets since temp_obj may have been modified by the weights check */
-            json_object *n_assets_obj = NULL;
-            json_object_object_get_ex(json_request, "n_assets", &n_assets_obj);
-            int n_assets = n_assets_obj ? json_object_get_int(n_assets_obj) : 100;
-            result_str = finbench_generate_test_portfolio_json(env, n_assets);
+            result_str = finbench_generate_test_data_json_only(env, json_str);
         }
         /* Default to metadata */
         else

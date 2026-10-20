@@ -490,21 +490,7 @@ route_operation(
     /* generateTestData operation */
     else if (axutil_strcmp(operation_name, "generateTestData") == 0)
     {
-        int n_assets = 100;
-        if (json_request)
-        {
-            json_object *json_obj = json_tokener_parse(json_request);
-            if (json_obj)
-            {
-                json_object *value_obj;
-                if (json_object_object_get_ex(json_obj, "n_assets", &value_obj))
-                {
-                    n_assets = json_object_get_int(value_obj);
-                }
-                json_object_put(json_obj);
-            }
-        }
-        result = finbench_generate_test_portfolio_json(env, n_assets);
+        result = finbench_generate_test_data_json_only(env, json_request);
     }
 
     /* scenarioAnalysis operation */
