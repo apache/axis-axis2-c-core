@@ -90,6 +90,15 @@ static const finbench_case_t cases[] = {
     { GTD, "{}", NULL },
     { GTD, "{\"n_assets\":3}", NULL },
     { GTD, "{\"n_assets\":3000}", NULL },
+    { PV,  "{\"weights\":[0.5,0.5]," PV_MATRIX ",\"request_id\":\"pv-1\"}", NULL },
+    { PV,  "{\"weights\":[0.5,0.5]," PV_MATRIX ",\"request_id\":\"\"}", NULL },
+    { CC,  "{\"volatilities\":[0.2,0.3],\"correlation\":0.5,\"request_id\":\"cc-1\"}", NULL },
+    { CFR, "{" CFR_RETS ",\"request_id\":\"cfr-1\"}", NULL },
+    { MC,  "{" MC_SMALL ",\"request_id\":\"mc-1\"}", NULL },
+    { SA,  "{\"request_id\":\"sa-1\",\"assets\":[" SA_ASSET "]}", NULL },
+    { MC,  "{" MC_SMALL ",\"model\":\"gbm\"}", NULL },
+    { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_mean\":-0.05}", NULL },
+    { MC,  "{" MC_SMALL "," MC_BOOK ",\"model\":\"merton\",\"jump_intensity\":1,\"jump_vol\":0.08}", NULL },
 
     /* ---- Refusals: earlier change (defaulted or dropped fields) ------- */
     { MC,  "{\"model\":\"GBM2\"}", "model must be \"gbm\" or \"merton\"" },
@@ -127,12 +136,30 @@ static const finbench_case_t cases[] = {
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_vol\":-0.05}", "jump_vol must be a finite number >= 0" },
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_mean\":800}", "jump_mean + jump_vol^2/2 is too large" },
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_vol\":40}", "jump_mean + jump_vol^2/2 is too large" },
-    { MC,  "{" MC_SMALL ",\"jump_vol\":-1}", "jump_vol must be a finite number >= 0" },
     { MC,  "{" MC_SMALL "," MC_BOOK ",\"model\":\"merton\",\"jump_intensity\":-2}",
            "jump_intensity must be a finite number >= 0" },
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_intensity\":\"1\"}", "jump_intensity must be a finite number" },
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_mean\":null}", "jump_mean must be a finite number" },
     { MC,  "{" MC_SMALL ",\"model\":\"merton\",\"jump_vol\":NaN}", "jump_vol must be a finite number" },
+
+    /* ---- Refusals: jump parameters without model "merton" ----------- */
+    { MC,  "{" MC_SMALL ",\"jump_intensity\":2}", "jump_intensity applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL ",\"jump_mean\":-0.05}", "jump_mean applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL ",\"jump_vol\":0.1}", "jump_vol applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL ",\"jump_vol\":-1}", "jump_vol applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL ",\"model\":\"gbm\",\"jump_intensity\":0}", "jump_intensity applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL ",\"model\":\"gbm\",\"jump_mean\":\"x\"}", "jump_mean applies only to model \"merton\"" },
+    { MC,  "{" MC_SMALL "," MC_BOOK ",\"jump_intensity\":1}", "jump_intensity applies only to model \"merton\"" },
+    { MC,  "{\"jump_vol\":0.1,\"model\":\"gbm\"}", "jump_vol applies only to model \"merton\"" },
+
+    /* ---- Refusals: request_id that is not a string ------------------ */
+    { PV,  "{\"weights\":[0.5,0.5]," PV_MATRIX ",\"request_id\":42}", "request_id must be a string" },
+    { PV,  "{\"weights\":[0.5,0.5]," PV_MATRIX ",\"request_id\":null}", "request_id must be a string" },
+    { CC,  "{\"volatilities\":[0.2,0.3],\"correlation\":0.5,\"request_id\":true}", "request_id must be a string" },
+    { CFR, "{" CFR_RETS ",\"request_id\":[\"a\"]}", "request_id must be a string" },
+    { MC,  "{" MC_SMALL ",\"request_id\":1.5}", "request_id must be a string" },
+    { MC,  "{" MC_SMALL "," MC_BOOK ",\"request_id\":{\"id\":1}}", "request_id must be a string" },
+    { SA,  "{\"request_id\":7,\"assets\":[" SA_ASSET "]}", "request_id must be a string" },
 
     /* ---- Refusals: generateTestData n_assets ------------------------ */
     { GTD, "{\"n_assets\":0}", "n_assets must be an integer in [1, 3000]" },
@@ -269,11 +296,22 @@ check_case(const axutil_env_t *env, const finbench_case_t *c, const char *raw)
     if (!c->refusal && c->op == GTD) {
         result = check_test_data(env, reply, raw);
     } else if (!c->refusal) {
+        const char *sent_id = NULL, *echoed_id;
+        json_object *req = json_tokener_parse(c->request);
+
+        sent_id = str_field(req, "request_id");
+        echoed_id = str_field(reply, "request_id");
         if (!status || strcmp(status, FINBENCH_STATUS_SUCCESS) != 0) {
             snprintf(why, sizeof(why), "expected SUCCESS, got %s: %.300s",
                      status ? status : "no status", msg ? msg : "(no message)");
             result = why;
+        } else if (sent_id && (!echoed_id || strcmp(sent_id, echoed_id) != 0)) {
+            /* A request_id sent must come back as the same string. */
+            snprintf(why, sizeof(why), "request_id \"%s\" echoed as %s",
+                     sent_id, echoed_id ? echoed_id : "(absent or not a string)");
+            result = why;
         }
+        if (req) json_object_put(req);
     } else if (!status || strcmp(status, FINBENCH_STATUS_FAILED) != 0) {
         snprintf(why, sizeof(why), "expected FAILED (\"%s\"), got %s",
                  c->refusal, status ? status : "no status");

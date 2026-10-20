@@ -294,6 +294,23 @@ finbench_get_bool(json_object *obj, const char *key, axis2_bool_t def, char *err
     return json_object_get_boolean(v) ? AXIS2_TRUE : AXIS2_FALSE;
 }
 
+/* request_id: absent, or a JSON string echoed unchanged in the reply. A
+ * number, boolean, null, array or object is refused rather than echoed as
+ * its JSON text. Returns a copy the request owns, or NULL. */
+static char *
+finbench_read_request_id(const axutil_env_t *env, json_object *obj, char *err)
+{
+    json_object *v = NULL;
+
+    if (!json_object_object_get_ex(obj, "request_id", &v))
+        return NULL;
+    if (!json_object_is_type(v, json_type_string)) {
+        finbench_input_error(err, "request_id must be a string.");
+        return NULL;
+    }
+    return axutil_strdup(env, json_object_get_string(v));
+}
+
 /* A value that must be a number: an array element, or a field nested in
  * an array entry. The printf-style name ("weights[%d]") is what a refusal
  * calls it. A non-number (null included) is refused and reads as 0; the
@@ -509,12 +526,8 @@ finbench_portfolio_variance_request_create_from_json(
     }
 
     /* Extract request_id (optional) */
-    if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
-        const char *rid = json_object_get_string(value_obj);
-        if (rid) {
-            request->request_id = axutil_strdup(env, rid);
-        }
-    }
+    request->request_id = finbench_read_request_id(env, json_obj,
+        request->input_error);
 
     /* normalize_weights — default false; set true to rescale weights to sum 1.0 */
     request->normalize_weights = finbench_get_bool(json_obj, "normalize_weights",
@@ -1110,7 +1123,6 @@ finbench_compose_covariance_request_create_from_json(
 {
     finbench_compose_covariance_request_t *request = NULL;
     json_object *json_obj = NULL;
-    json_object *value_obj = NULL;
     json_object *array_obj = NULL;
     int i, j;
 
@@ -1228,12 +1240,8 @@ finbench_compose_covariance_request_create_from_json(
     request->asset_ids = finbench_read_asset_ids(env, json_obj,
         request->n_assets, request->input_error);
 
-    if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
-        const char *rid = json_object_get_string(value_obj);
-        if (rid) {
-            request->request_id = axutil_strdup(env, rid);
-        }
-    }
+    request->request_id = finbench_read_request_id(env, json_obj,
+        request->input_error);
 
     json_object_put(json_obj);
     return request;
@@ -1747,7 +1755,6 @@ finbench_covariance_from_returns_request_create_from_json(
 {
     finbench_covariance_from_returns_request_t *request = NULL;
     json_object *json_obj = NULL;
-    json_object *value_obj = NULL;
     json_object *array_obj = NULL;
     json_object *first_elem = NULL;
     int outer_len = 0;
@@ -1892,12 +1899,8 @@ finbench_covariance_from_returns_request_create_from_json(
     request->asset_ids = finbench_read_asset_ids(env, json_obj,
         request->n_assets, request->input_error);
 
-    if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
-        const char *rid = json_object_get_string(value_obj);
-        if (rid) {
-            request->request_id = axutil_strdup(env, rid);
-        }
-    }
+    request->request_id = finbench_read_request_id(env, json_obj,
+        request->input_error);
 
     json_object_put(json_obj);
     return request;
@@ -2488,22 +2491,34 @@ finbench_monte_carlo_request_create_from_json(
         }
     }
 
-    /* Jump-diffusion parameters (Merton only; harmless defaults for GBM).
-     * Their ranges are checked by finbench_run_monte_carlo. */
+    /* Jump-diffusion parameters apply to model "merton" only. Sent with
+     * "gbm", or with no model, they would be range-checked and then ignored,
+     * so they are refused by name. Their ranges are checked by
+     * finbench_run_monte_carlo. */
     request->jump_intensity = 1.0;  /* 1 jump per year */
     request->jump_mean = -0.03;     /* average 3% down */
     request->jump_vol = 0.05;
-    finbench_get_number(json_obj, "jump_intensity", &request->jump_intensity,
-                        request->input_error);
-    finbench_get_number(json_obj, "jump_mean", &request->jump_mean,
-                        request->input_error);
-    finbench_get_number(json_obj, "jump_vol", &request->jump_vol,
-                        request->input_error);
-
-    if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
-        const char *rid = json_object_get_string(value_obj);
-        if (rid) request->request_id = axutil_strdup(env, rid);
+    {
+        static const char *const jump_keys[] =
+            { "jump_intensity", "jump_mean", "jump_vol" };
+        double *jump_vals[] =
+            { &request->jump_intensity, &request->jump_mean, &request->jump_vol };
+        int k;
+        for (k = 0; k < 3; k++) {
+            if (request->model != FINBENCH_MODEL_MERTON &&
+                json_object_object_get_ex(json_obj, jump_keys[k], NULL)) {
+                finbench_input_error(request->input_error,
+                    "%s applies only to model \"merton\"; remove it or set "
+                    "\"model\": \"merton\".", jump_keys[k]);
+            } else {
+                finbench_get_number(json_obj, jump_keys[k], jump_vals[k],
+                                    request->input_error);
+            }
+        }
     }
+
+    request->request_id = finbench_read_request_id(env, json_obj,
+        request->input_error);
 
     /* ---- Correlated multi-asset book: only when a covariance matrix is given ---- */
     {
@@ -3547,6 +3562,7 @@ finbench_monte_carlo_json_only(
             "model (string, 'gbm' or 'merton', default 'gbm'), "
             "correlated book: covariance_matrix (float[n*n] or float[n][n]) + weights (float[n] >= 0), "
             "optional expected_returns (float[n]), normalize_weights (bool); "
+            "model 'merton' only (refused otherwise): "
             "jump_intensity (float >= 0, default 1.0, jumps/year), "
             "jump_mean (float, default -0.03), "
             "jump_vol (float >= 0, default 0.05).\"}");
@@ -3634,10 +3650,8 @@ finbench_scenario_request_create_from_json(
     }
 
     /* request_id */
-    if (json_object_object_get_ex(json_obj, "request_id", &value_obj)) {
-        const char *rid = json_object_get_string(value_obj);
-        if (rid) request->request_id = axutil_strdup(env, rid);
-    }
+    request->request_id = finbench_read_request_id(env, json_obj,
+        request->input_error);
 
     /* assets array */
     if (!json_object_object_get_ex(json_obj, "assets", &assets_arr) ||

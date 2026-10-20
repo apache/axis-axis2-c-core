@@ -820,7 +820,9 @@ typedef struct finbench_monte_carlo_request
     int model;
 
     /**
-     * Jump-diffusion parameters (Merton model only; ignored for GBM).
+     * Jump-diffusion parameters (Merton model only). The JSON parser
+     * refuses them when model is not "merton"; a direct C caller's values
+     * are range-checked either way and used only by the Merton simulator.
      *
      * jump_intensity: Expected number of jumps per YEAR (Poisson λ).
      *   Must be >= 0. Default: 1.0. At λ=1, the expected number of jumps
