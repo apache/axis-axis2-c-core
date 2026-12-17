@@ -639,3 +639,54 @@ TEST_F(TestOM, test_axis2c_1591_duplicate_attribute)
 
     printf("\nend test_axis2c_1591_duplicate_attribute\n");
 }
+
+/* Builds <e><e>...</e></e> nested to the given depth, by hand. */
+static axiom_node_t *
+build_nested_tree(const axutil_env_t *env, int depth)
+{
+    axiom_node_t *root = NULL;
+    axiom_node_t *parent = NULL;
+    int i;
+
+    for(i = 0; i < depth; i++)
+    {
+        axiom_node_t *node = NULL;
+        axiom_element_create(env, parent, "e", NULL, &node);
+        if(!root)
+        {
+            root = node;
+        }
+        parent = node;
+    }
+    return root;
+}
+
+/*
+ * The serializers keep the open nodes on a fixed 256-entry stack. A tree nested
+ * deeper than that used to be written past the end of it; found by the XML
+ * fuzzer under AddressSanitizer. Such a tree must now be refused, and one that
+ * fits exactly must still serialize.
+ */
+TEST_F(TestOM, test_serialize_deeply_nested_tree)
+{
+    axiom_node_t *fits = build_nested_tree(m_env, 256);
+    axiom_node_t *too_deep = build_nested_tree(m_env, 300);
+    axis2_char_t *xml = NULL;
+
+    ASSERT_NE(fits, nullptr);
+    ASSERT_NE(too_deep, nullptr);
+
+    xml = axiom_node_to_string(fits, m_env);
+    ASSERT_NE(xml, nullptr);
+    AXIS2_FREE(m_env->allocator, xml);
+
+    xml = axiom_node_sub_tree_to_string(fits, m_env);
+    ASSERT_NE(xml, nullptr);
+    AXIS2_FREE(m_env->allocator, xml);
+
+    ASSERT_EQ(axiom_node_to_string(too_deep, m_env), nullptr);
+    ASSERT_EQ(axiom_node_sub_tree_to_string(too_deep, m_env), nullptr);
+
+    axiom_node_free_tree(fits, m_env);
+    axiom_node_free_tree(too_deep, m_env);
+}

@@ -482,6 +482,14 @@ axiom_node_insert_sibling_before(
     return AXIS2_SUCCESS;
 }
 
+/*
+ * The serializers below walk the tree with a fixed stack of open nodes, so the
+ * depth they can hold is bounded and every push has to be checked against it.
+ * Nothing guarantees a shallower tree: the libxml2 reader refuses deeper input,
+ * but the default guththila parser does not, and a tree can be built by hand.
+ */
+#define AXIOM_NODE_SERIALIZE_MAX_DEPTH 256
+
 AXIS2_EXTERN axis2_status_t AXIS2_CALL
 axiom_node_serialize(
     axiom_node_t * om_node,
@@ -491,7 +499,7 @@ axiom_node_serialize(
 
     int status = AXIS2_SUCCESS;
     axiom_node_t *temp_node = NULL;
-    axiom_node_t *nodes[256];
+    axiom_node_t *nodes[AXIOM_NODE_SERIALIZE_MAX_DEPTH];
     int count = 0;
 
     AXIS2_ENV_CHECK(env, AXIS2_FAILURE);
@@ -586,6 +594,13 @@ axiom_node_serialize(
         /* serialize children of this node */
         if(temp_node)
         {
+            if(count >= AXIOM_NODE_SERIALIZE_MAX_DEPTH)
+            {
+                AXIS2_LOG_ERROR(env->log, AXIS2_LOG_SI,
+                    "Cannot serialize a tree nested deeper than %d levels",
+                    AXIOM_NODE_SERIALIZE_MAX_DEPTH);
+                return AXIS2_FAILURE;
+            }
             om_node = temp_node;
             nodes[count++] = om_node;
         }
@@ -659,7 +674,7 @@ axiom_node_serialize_sub_tree(
 
     int status = AXIS2_SUCCESS;
     axiom_node_t *temp_node = NULL;
-    axiom_node_t *nodes[256];
+    axiom_node_t *nodes[AXIOM_NODE_SERIALIZE_MAX_DEPTH];
     int count = 0;
     axutil_hash_t *namespaces = NULL;
     axutil_hash_t *namespaces_from_parents = NULL;
@@ -852,6 +867,15 @@ axiom_node_serialize_sub_tree(
         /* serialize children of this node */
         if(temp_node)
         {
+            if(count >= AXIOM_NODE_SERIALIZE_MAX_DEPTH)
+            {
+                AXIS2_LOG_ERROR(env->log, AXIS2_LOG_SI,
+                    "Cannot serialize a tree nested deeper than %d levels",
+                    AXIOM_NODE_SERIALIZE_MAX_DEPTH);
+                /* leave the loop so the namespace hashes below are freed */
+                status = AXIS2_FAILURE;
+                break;
+            }
             om_node = temp_node;
             nodes[count++] = om_node;
         }
