@@ -244,7 +244,7 @@ See [docs/OSS-FUZZ.md](docs/OSS-FUZZ.md) for details.
 | libxml2 | 2.15.4+ | CVE-2026-86140, CVE-2026-11979, CVE-2024-25062 |
 | json-c | 0.18+ | CVE-2020-12762 (integer overflow) |
 | nghttp2 | 1.61.0+ | CVE-2024-28182, CVE-2023-44487 (HTTP/2 rapid reset) |
-| Apache httpd | 2.4.68+ | CVE-2026-23918, CVE-2026-48913, CVE-2026-49975 |
+| Apache httpd | 2.4.72+ | CVE-2026-137827, CVE-2026-119618, CVE-2026-49975 |
 
 Full table with fixed-in versions: [docs/SECURITY.md](docs/SECURITY.md#minimum-secure-versions).
 

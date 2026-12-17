@@ -283,10 +283,16 @@ When deploying Axis2/C with Apache httpd, keep httpd updated to address:
 | CVE-2026-23918 | HTTP/2 double free, possible RCE on early reset | 2.4.67 |
 | CVE-2026-48913 | mod_http2 use-after-free when file handles exhausted | 2.4.68 |
 | CVE-2026-49975 | HTTP/2 Bomb DoS (HPACK indexed-reference bomb + zero-window stall) | httpd 2.4.68 / mod_http2 2.0.41 |
+| CVE-2026-119618 | mod_http2 heap corruption and RCE in `assign_headers` (critical) | 2.4.71 |
+| CVE-2026-137827 | mod_http2 RCE via host name lookups (critical) | 2.4.72 |
+| CVE-2026-138782 | mod_http2 method pseudo-header NULL pointer dereference | 2.4.72 |
+| CVE-2026-141404 | mod_http2 assertion in stream setup | 2.4.72 |
 
-**Recommendation:** Use **Apache httpd 2.4.68 or later** (released 2026-06-08). It
-is the first packaged 2.4.x release to close **CVE-2026-49975** (the HTTP/2 Bomb),
-and it also fixes the HTTP/2 double-free **CVE-2026-23918** (2.4.67) and the
+**Recommendation:** Use **Apache httpd 2.4.72 or later** (released 2026-12-09).
+2.4.71 and 2.4.72 each close a critical `mod_http2` remote code execution flaw
+(**CVE-2026-119618**, **CVE-2026-137827**) that earlier releases, 2.4.68 included,
+are exposed to. 2.4.68 was the first packaged 2.4.x release to close
+**CVE-2026-49975** (the HTTP/2 Bomb), and it also fixes the HTTP/2 double-free **CVE-2026-23918** (2.4.67) and the
 mod_http2 use-after-free **CVE-2026-48913** — all reachable when `mod_http2` +
 `Protocols h2` are enabled. The earlier build-from-source path for the standalone
 `mod_http2` 2.0.41 release is now only a fallback for platforms without 2.4.68
@@ -632,7 +638,7 @@ message contents. **This flag must never be used in production builds.**
 | libxml2 | 2.15.4+ | CVE-2026-86140 (`xmlSnprintfElements` stack overflow in DTD validation, fixed 2.15.4 — Axis2/C does not enable DTD validation), CVE-2026-11979 (xmlcatalog CLI stack overflow, fixed 2.15.3), CVE-2024-25062 (use-after-free, fixed 2.11.7/2.12.5/2.13.4), CVE-2020-24977, CVE-2019-20388 |
 | json-c | 0.18+ | CVE-2020-12762 (integer overflow); 0.19 is current (2026-06-27) |
 | nghttp2 | 1.61.0+ | CVE-2024-28182 (unbounded CONTINUATION-frame DoS, fixed 1.61.0), CVE-2023-44487 (rapid reset) |
-| Apache httpd | 2.4.68+ | CVE-2026-23918 (HTTP/2 double-free, possible RCE — 2.4.67), CVE-2026-48913 + CVE-2026-49975 (mod_http2 — 2.4.68), CVE-2024-40725, CVE-2024-40898 |
+| Apache httpd | 2.4.72+ | CVE-2026-137827 (mod_http2 RCE — 2.4.72), CVE-2026-119618 (mod_http2 heap corruption and RCE — 2.4.71), CVE-2026-23918 (HTTP/2 double-free, possible RCE — 2.4.67), CVE-2026-48913 + CVE-2026-49975 (mod_http2 — 2.4.68), CVE-2024-40725, CVE-2024-40898 |
 | mod_http2 | shipped in httpd 2.4.68+ (or standalone 2.0.41+) | CVE-2026-49975 (HTTP/2 Bomb) — only if HTTP/2 is enabled |
 
 ### Checking Installed Versions
